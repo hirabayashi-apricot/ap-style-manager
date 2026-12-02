@@ -3,7 +3,7 @@
 Plugin Name: AP Style Tag Manager
 Plugin URI: https://apricot-design.com/
 Description: エディターで使用するスタイルやHTMLテンプレートをJSONで管理し、ボタンから簡単に挿入できるプラグイン
-Version: 1.2.1
+Version: 1.2.2
 Author: Apricot Design
 Author URI: https://apricot-design.com/
 License: GPL2+
@@ -387,7 +387,8 @@ add_filter('tiny_mce_before_init', function ($init) {
 });
 
 add_filter('mce_external_plugins', function ($plugins) {
-	$plugins['apsm_buttons'] = apsm_url() . 'tinymce-plugin.js';
+	/* 更新したときに古いJSが残らないよう、ファイルの更新時刻を付ける（1.2.2〜） */
+	$plugins['apsm_buttons'] = apsm_url() . 'tinymce-plugin.js?ver=' . filemtime(apsm_path() . 'tinymce-plugin.js');
 	return $plugins;
 });
 
@@ -436,7 +437,7 @@ add_action('admin_enqueue_scripts', function ($hook) {
 		'apsm-editor',
 		apsm_url() . 'editor.js',
 		['quicktags'],
-		'1.0.0',
+		filemtime(apsm_path() . 'editor.js'),
 		true
 	);
 	wp_enqueue_media();

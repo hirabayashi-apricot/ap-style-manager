@@ -125,6 +125,66 @@
 			try { return JSON.parse(val || '[]'); } catch (e) { return []; }
 		}
 
+		/* ブロック（タグで囲む）の動き方は、タグで3通りに分ける（1.2.2〜）。
+		   1.2.1までは TinyMCE の { block: tag } のままで、囲まずに中の段落を1つずつそのタグに書き換えていた
+		   （段落と箇条書きを選んで div で囲むと、段落と箇条書きの各行がそれぞれ div になる。ol は二重の入れ子になる）。
+		   - LIST_TAGS: 選んだ所を含む一覧・表そのものにクラスを付け外しする
+		   - WRAP_TAGS: 選んだ段落・一覧・表などをまとめて1つのタグで囲む（囲みの中でもう一度押すと外す）
+		   - それ以外（p・h2 など中に段落を持てないもの）: 今までどおり段落のタグを書き換える */
+		var LIST_TAGS = ['ol', 'ul', 'table'];
+		var WRAP_TAGS = ['div', 'blockquote', 'section', 'article', 'figure', 'aside'];
+		/* 囲む範囲を探すときに、これより上へはのぼらない入れ物（段落を並べて持てるもの） */
+		var CONTAINER_TAGS = ['body', 'div', 'blockquote', 'section', 'article', 'figure', 'aside', 'td', 'th'];
+
+		function blockMode(tag) {
+			if (LIST_TAGS.indexOf(tag) !== -1) return 'list';
+			if (WRAP_TAGS.indexOf(tag) !== -1) return 'wrap';
+			return 'rename';
+		}
+
+		function hasClasses(el, cls) {
+			if (!cls) return true;
+			return cls.split(/\s+/).every(function (c) { return editor.dom.hasClass(el, c); });
+		}
+
+		/* 選んだ所を囲んでいる、このボタンの囲み（無ければ null） */
+		function findWrapper(tag, cls) {
+			return editor.dom.getParent(editor.selection.getStart(), function (el) {
+				return el.nodeType === 1 && el.nodeName.toLowerCase() === tag && hasClasses(el, cls);
+			}, editor.getBody());
+		}
+
+		/* node からのぼって、container の直下の子を返す */
+		function childOf(container, node) {
+			while (node && node.parentNode !== container) {
+				node = node.parentNode;
+			}
+			return node;
+		}
+
+		/* 選んだ所の始めから終わりまでの段落・一覧・表を、まとめて1つのタグで囲む */
+		function wrapSelection(tag, cls) {
+			var container = editor.selection.getRng().commonAncestorContainer;
+			if (container.nodeType !== 1) container = container.parentNode;
+			while (container !== editor.getBody() &&
+				CONTAINER_TAGS.indexOf(container.nodeName.toLowerCase()) === -1) {
+				container = container.parentNode;
+			}
+			var first = childOf(container, editor.selection.getStart());
+			var last  = childOf(container, editor.selection.getEnd());
+			if (!first || !last) return;
+
+			var wrapper = editor.dom.create(tag, cls ? { 'class': cls } : {});
+			container.insertBefore(wrapper, first);
+			var node = first;
+			for (;;) {
+				var next = node.nextSibling;
+				wrapper.appendChild(node);
+				if (node === last || !next) break;
+				node = next;
+			}
+		}
+
 		var styles = toArray(editor.settings.apsm_styles);
 		var blocks = toArray(editor.settings.apsm_blocks);
 
@@ -142,9 +202,14 @@
 
 				var cls        = style.attributes && style.attributes.class ? style.attributes.class : '';
 				var isBlock    = !!style.block;
-				var formatConfig = isBlock
-					? { block: tag }
-					: { inline: tag, remove: 'all' };
+				var formatConfig;
+				if (isBlock && i >= styles.length && blockMode(tag) === 'list') {
+					formatConfig = { selector: tag };
+				} else if (isBlock) {
+					formatConfig = { block: tag };
+				} else {
+					formatConfig = { inline: tag, remove: 'all' };
+				}
 
 				if (cls) {
 					formatConfig.classes = cls;
@@ -164,6 +229,7 @@
 			var isStyleType = i < stylesCount;
 			var cls = style.attributes && style.attributes.class ? style.attributes.class : '';
 			var isSpecialTag = (tag === 'a' || tag === 'img');
+			var isWrap = !isStyleType && !!style.block && blockMode(tag) === 'wrap';
 
 			editor.addButton('apsm_btn_' + i, {
 				text: style.title,
@@ -215,8 +281,19 @@
 						if (!wasActive) {
 							editor.formatter.apply('apsm_format_' + i);
 						}
+					} else if (isWrap) {
+						/* ブロック（囲む）: 囲みの中なら外し、外なら選んだ所をまとめて囲む */
+						editor.undoManager.transact(function () {
+							var wrapper = findWrapper(tag, cls);
+							if (wrapper) {
+								editor.dom.remove(wrapper, true);
+							} else {
+								wrapSelection(tag, cls);
+							}
+						});
+						editor.nodeChanged();
 					} else {
-						/* ブロック: そのまま toggle */
+						/* ブロック（一覧・表にクラス／段落のタグの書き換え）: そのまま toggle */
 						editor.formatter.toggle('apsm_format_' + i);
 					}
 				},
@@ -224,7 +301,7 @@
 					if (isSpecialTag) return;
 					var btn = this;
 					editor.on('NodeChange', function () {
-						btn.active(editor.formatter.match('apsm_format_' + i));
+						btn.active(isWrap ? !!findWrapper(tag, cls) : editor.formatter.match('apsm_format_' + i));
 					});
 				}
 			});

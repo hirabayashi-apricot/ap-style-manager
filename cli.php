@@ -11,6 +11,9 @@ class APSM_CLI_Command {
 	 * 装飾のクラスが、テーマの表側のCSSと編集画面のCSSの両方にあるかを確かめる。
 	 *
 	 * 表側のCSSは、テーマ内の .css のうち編集画面用（add_editor_style で登録したもの）以外。
+	 * 編集画面用のCSSは、add_editor_style で登録したものと、その中で @import しているテーマ内のCSS（1.2.2〜）。
+	 * テーマのURL（?ver= 付きなど）で登録したものも、テーマ内のファイルとして読む（1.2.2〜）。
+	 * 表側のCSSを編集画面用のCSSから @import して共有するときは、共有するファイルは表側にも数える。
 	 * 命名は --class-pattern を渡したときだけ確かめる（プラグインには特定の命名ルールを持たせない）。
 	 * 1つでも × があれば、一覧を出したあと失敗（終了コード1）で終わる。
 	 *
@@ -127,18 +130,23 @@ class APSM_CLI_Command {
 
 		$editor_files = [];
 		foreach ((array) $editor_styles as $style) {
-			if (preg_match('#^(https?:)?//#', $style)) {
-				continue;
-			}
-			foreach ($dirs as $dir) {
-				$path = realpath($dir . '/' . ltrim($style, '/'));
-				if ($path && is_readable($path)) {
-					$editor_files[] = $path;
-					break;
-				}
+			$path = $this->theme_css_path($style, $dirs);
+			if ($path) {
+				$editor_files[] = $path;
 			}
 		}
 		$editor_files = array_values(array_unique($editor_files));
+
+		/* 編集画面用のCSSの中の @import（テーマ内のCSSだけ）も編集画面用に数える。表側からは外さない */
+		$imported = [];
+		foreach ($editor_files as $file) {
+			foreach ($this->css_imports($file, $dirs) as $path) {
+				if (!in_array($path, $editor_files, true)) {
+					$imported[] = $path;
+				}
+			}
+		}
+		$imported = array_values(array_unique($imported));
 
 		$front_files = [];
 		foreach ($dirs as $dir) {
@@ -159,12 +167,66 @@ class APSM_CLI_Command {
 		}
 		$front_files = array_values(array_unique($front_files));
 
+		$editor_all = array_values(array_unique(array_merge($editor_files, $imported)));
+
 		return [
 			'front'        => $this->read_css($front_files),
-			'editor'       => $this->read_css($editor_files),
+			'editor'       => $this->read_css($editor_all),
 			'front_files'  => $front_files,
-			'editor_files' => $editor_files,
+			'editor_files' => $editor_all,
 		];
+	}
+
+	/* add_editor_style に渡された値（テーマからの相対パス、またはテーマのURL）を、テーマ内のファイルのパスにする。外のURLは null */
+	private function theme_css_path($style, $dirs) {
+		$style = (string) $style;
+		if (preg_match('#^(https?:)?//#', $style)) {
+			$found = null;
+			foreach ([get_stylesheet_directory_uri() => get_stylesheet_directory(), get_template_directory_uri() => get_template_directory()] as $uri => $dir) {
+				$uri = preg_replace('#^https?:#', '', $uri);
+				$bare = preg_replace('#^https?:#', '', $style);
+				if (strpos($bare, $uri . '/') === 0) {
+					$found = $dir . '/' . substr($bare, strlen($uri) + 1);
+					break;
+				}
+			}
+			if ($found === null) {
+				return null;
+			}
+			$style = $found;
+		}
+		$style = preg_replace('#[?\#].*$#', '', $style);
+		$candidates = (strpos($style, '/') === 0 && is_readable($style)) ? [$style] : [];
+		foreach ($dirs as $dir) {
+			$candidates[] = $dir . '/' . ltrim($style, '/');
+		}
+		foreach ($candidates as $candidate) {
+			$path = realpath($candidate);
+			if ($path && is_readable($path)) {
+				return $path;
+			}
+		}
+		return null;
+	}
+
+	/* CSSファイルの中の @import のうち、テーマ内のCSSのパス */
+	private function css_imports($file, $dirs) {
+		$css = preg_replace('#/\*.*?\*/#s', '', (string) file_get_contents($file));
+		if (!preg_match_all('#@import\s+(?:url\(\s*)?["\']?([^"\')\s;]+)#i', $css, $m)) {
+			return [];
+		}
+		$out = [];
+		foreach ($m[1] as $ref) {
+			if (preg_match('#^(https?:)?//#', $ref)) {
+				$path = $this->theme_css_path($ref, $dirs);
+			} else {
+				$path = realpath(dirname($file) . '/' . preg_replace('#[?\#].*$#', '', $ref));
+			}
+			if ($path && is_readable($path)) {
+				$out[] = $path;
+			}
+		}
+		return $out;
 	}
 
 	private function read_css($files) {
